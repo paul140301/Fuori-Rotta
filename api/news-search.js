@@ -61,45 +61,62 @@ module.exports = async (req, res) => {
   const { data: existing, error: existingErr } = await supabase.from("news_items").select("source_url").eq("user_id", userId);
   if (existingErr) return res.status(500).json({ error: existingErr.message });
   const existingUrls = new Set((existing || []).map((r) => r.source_url));
-  const candidates = items.filter((it) => it.link && !existingUrls.has(it.link)).slice(0, 15);
+  // Poche per volta e in parallelo: chiamarle una alla volta in sequenza
+  // superava facilmente i 10s del piano Hobby di Vercel (che a quel punto
+  // restituisce una pagina di errore testuale, non JSON — da qui l'errore
+  // "Unexpected token" nel frontend). In parallelo il tempo totale è quello
+  // della chiamata più lenta, non la somma di tutte.
+  const candidates = items.filter((it) => it.link && !existingUrls.has(it.link)).slice(0, 6);
+
+  const results = await Promise.all(
+    candidates.map(async (item) => {
+      const title = String(item.title || "").trim();
+      const link = item.link;
+      const sourceName = (item.source && (item.source["#text"] || item.source)) || null;
+      const pubDate = item.pubDate ? new Date(item.pubDate).toISOString() : null;
+
+      let classification;
+      try {
+        classification = await classifyWithAI({
+          baseUrl,
+          apiKey: settings.ai_api_key,
+          model,
+          title,
+          description: String(item.description || "")
+        });
+      } catch (e) {
+        return { ok: false, error: e.message };
+      }
+      if (!classification?.relevant) return { ok: true, relevant: false };
+
+      const category = CATEGORY_IDS.includes(classification.category) ? classification.category : null;
+      return {
+        ok: true,
+        relevant: true,
+        row: {
+          user_id: userId,
+          title,
+          summary: classification.summary || "",
+          source_url: link,
+          source_name: sourceName,
+          published_at: pubDate,
+          suggested_name: classification.name || null,
+          suggested_category: category,
+          suggested_address: classification.address || null,
+          status: "new"
+        }
+      };
+    })
+  );
+
+  const failures = results.filter((r) => !r.ok).map((r) => r.error);
+  const rowsToInsert = results.filter((r) => r.ok && r.relevant).map((r) => r.row);
 
   let saved = 0;
-  const failures = [];
-  for (const item of candidates) {
-    const title = String(item.title || "").trim();
-    const link = item.link;
-    const sourceName = (item.source && (item.source["#text"] || item.source)) || null;
-    const pubDate = item.pubDate ? new Date(item.pubDate).toISOString() : null;
-
-    let classification;
-    try {
-      classification = await classifyWithAI({
-        baseUrl,
-        apiKey: settings.ai_api_key,
-        model,
-        title,
-        description: String(item.description || "")
-      });
-    } catch (e) {
-      failures.push(e.message);
-      continue; // una notizia non classificabile non deve bloccare le altre
-    }
-    if (!classification?.relevant) continue;
-
-    const category = CATEGORY_IDS.includes(classification.category) ? classification.category : null;
-    const { error } = await supabase.from("news_items").insert({
-      user_id: userId,
-      title,
-      summary: classification.summary || "",
-      source_url: link,
-      source_name: sourceName,
-      published_at: pubDate,
-      suggested_name: classification.name || null,
-      suggested_category: category,
-      suggested_address: classification.address || null,
-      status: "new"
-    });
-    if (!error) saved++;
+  if (rowsToInsert.length) {
+    const { data: inserted, error } = await supabase.from("news_items").insert(rowsToInsert).select("id");
+    if (error) return res.status(500).json({ error: error.message });
+    saved = inserted.length;
   }
 
   res.status(200).json({
@@ -117,11 +134,22 @@ async function callChatCompletion(baseUrl, apiKey, model, prompt, useJsonMode) {
   const body = { model, messages: [{ role: "user", content: prompt }], temperature: 0 };
   if (useJsonMode) body.response_format = { type: "json_object" };
 
-  const res = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify(body)
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  let res;
+  try {
+    res = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+  } catch (e) {
+    if (useJsonMode) return callChatCompletion(baseUrl, apiKey, model, prompt, false);
+    throw new Error(e.name === "AbortError" ? "Provider IA: timeout" : `Provider IA: ${e.message}`);
+  } finally {
+    clearTimeout(timeout);
+  }
   if (!res.ok) {
     if (useJsonMode) return callChatCompletion(baseUrl, apiKey, model, prompt, false);
     throw new Error(`Provider IA: HTTP ${res.status}`);

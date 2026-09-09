@@ -501,6 +501,21 @@ async function saveAISettingsFromForm() {
   }
 }
 
+// Se una function va in crash o in timeout, Vercel risponde con una pagina
+// di testo/HTML ("A server error has occurred..."), non JSON — senza questo
+// controllo, JSON.parse la farebbe esplodere con un errore illeggibile
+// invece di un messaggio comprensibile.
+async function safeParseResponse(res) {
+  const text = await res.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    const snippet = text.replace(/\s+/g, " ").trim().slice(0, 140);
+    throw new Error(`Risposta inattesa dal server (probabile timeout): "${snippet}"`);
+  }
+}
+
 async function authedFetch(path, options = {}) {
   const { data } = await sb.auth.getSession();
   const token = data?.session?.access_token;
@@ -509,8 +524,7 @@ async function authedFetch(path, options = {}) {
     ...options,
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...(options.headers || {}) }
   });
-  const text = await res.text();
-  const body = text ? JSON.parse(text) : {};
+  const body = await safeParseResponse(res);
   if (!res.ok) throw new Error(body.error || `Errore ${res.status}`);
   return body;
 }

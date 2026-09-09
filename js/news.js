@@ -56,7 +56,8 @@ async function addNewsItemToMap(id, items) {
   let lng = item.suggested_lng;
   if ((lat == null || lng == null) && item.suggested_address) {
     try {
-      const geo = await fetch(`/api/geocode?q=${encodeURIComponent(item.suggested_address)}`).then((r) => r.json());
+      const geoRes = await fetch(`/api/geocode?q=${encodeURIComponent(item.suggested_address)}`);
+      const geo = await safeParseResponse(geoRes);
       if (geo.lat != null) {
         lat = geo.lat;
         lng = geo.lng;
@@ -91,7 +92,7 @@ async function refreshNewsFromServer() {
     if (!token) throw new Error("Sessione scaduta, ricarica la pagina.");
 
     const res = await fetch("/api/news-search", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
-    const body = await res.json();
+    const body = await safeParseResponse(res);
     if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
 
     status.textContent = `Trovate ${body.saved} novità nuove su ${body.scanned} notizie esaminate.${body.note ? " " + body.note : ""}`;
