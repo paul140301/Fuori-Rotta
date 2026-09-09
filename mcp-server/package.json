@@ -1,0 +1,12 @@
+{
+  "name": "fuori-rotta-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Server MCP locale (stdio) per far accedere un agente IA ai luoghi di Fuori Rotta — usa la stessa REST API sotto /api, quindi funziona a prescindere dal modello dietro il client MCP.",
+  "main": "index.js",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "zod": "^3.25.76"
+  }
+}

@@ -1,0 +1,150 @@
+// POST /api/news-search
+// Header: Authorization: Bearer <token di sessione Supabase dell'utente>
+//
+// Cerca su Google News (RSS pubblico, nessuna chiave richiesta) notizie
+// locali su chiusure/sgomberi/edifici dismessi, le fa classificare da un
+// modello IA — qualunque provider compatibile con l'API "chat completions"
+// di OpenAI (OpenAI, OpenRouter, Mistral, Groq, un endpoint locale...),
+// configurato dall'utente in Impostazioni — e salva i candidati rilevanti
+// in Supabase. Richiamato dal bottone "Cerca novità ora" della tab News.
+// Nessun cron automatico: lo lanci tu quando vuoi (aggiungerne uno è
+// identico a come funzionava /api/push-check in una versione precedente
+// del progetto, se mai ti servisse).
+
+const { XMLParser } = require("fast-xml-parser");
+const { supabaseForRequest } = require("../lib/supabase");
+
+const CATEGORY_IDS = [
+  "industrial", "hospital", "military", "villa", "religious",
+  "rural", "infrastructure", "underground", "leisure", "other"
+];
+
+module.exports = async (req, res) => {
+  if (req.method !== "POST") return res.status(405).json({ error: "Metodo non consentito" });
+
+  const supabase = supabaseForRequest(req);
+  if (!supabase) return res.status(401).json({ error: "Manca l'header Authorization" });
+  const { data: userData, error: userErr } = await supabase.auth.getUser();
+  if (userErr || !userData?.user) return res.status(401).json({ error: "Sessione non valida" });
+  const userId = userData.user.id;
+
+  const { data: settings, error: settingsErr } = await supabase
+    .from("user_settings")
+    .select("ai_base_url, ai_api_key, ai_model, news_region_query")
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (settingsErr) return res.status(500).json({ error: settingsErr.message });
+  if (!settings?.ai_api_key) {
+    return res.status(400).json({ error: 'Configura prima una chiave IA in Impostazioni → "IA per la tab News".' });
+  }
+
+  const baseUrl = (settings.ai_base_url || "https://api.openai.com/v1").replace(/\/+$/, "");
+  const model = settings.ai_model || "gpt-4o-mini";
+  const regionQuery = settings.news_region_query || '"Treviso" OR "Veneto"';
+
+  const searchTerms = '("chiude" OR "abbandonato" OR "sgombero" OR "dismesso" OR "in disuso")';
+  const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(
+    `${searchTerms} ${regionQuery}`
+  )}&hl=it&gl=IT&ceid=IT:it`;
+
+  let items;
+  try {
+    const rssRes = await fetch(rssUrl, { headers: { "User-Agent": "Mozilla/5.0 (compatible; FuoriRottaBot/1.0)" } });
+    const xml = await rssRes.text();
+    const parsed = new XMLParser().parse(xml);
+    items = parsed?.rss?.channel?.item || [];
+    if (!Array.isArray(items)) items = [items];
+  } catch (e) {
+    return res.status(502).json({ error: "Impossibile leggere il feed di Google News in questo momento." });
+  }
+
+  const { data: existing, error: existingErr } = await supabase.from("news_items").select("source_url").eq("user_id", userId);
+  if (existingErr) return res.status(500).json({ error: existingErr.message });
+  const existingUrls = new Set((existing || []).map((r) => r.source_url));
+  const candidates = items.filter((it) => it.link && !existingUrls.has(it.link)).slice(0, 15);
+
+  let saved = 0;
+  const failures = [];
+  for (const item of candidates) {
+    const title = String(item.title || "").trim();
+    const link = item.link;
+    const sourceName = (item.source && (item.source["#text"] || item.source)) || null;
+    const pubDate = item.pubDate ? new Date(item.pubDate).toISOString() : null;
+
+    let classification;
+    try {
+      classification = await classifyWithAI({
+        baseUrl,
+        apiKey: settings.ai_api_key,
+        model,
+        title,
+        description: String(item.description || "")
+      });
+    } catch (e) {
+      failures.push(e.message);
+      continue; // una notizia non classificabile non deve bloccare le altre
+    }
+    if (!classification?.relevant) continue;
+
+    const category = CATEGORY_IDS.includes(classification.category) ? classification.category : null;
+    const { error } = await supabase.from("news_items").insert({
+      user_id: userId,
+      title,
+      summary: classification.summary || "",
+      source_url: link,
+      source_name: sourceName,
+      published_at: pubDate,
+      suggested_name: classification.name || null,
+      suggested_category: category,
+      suggested_address: classification.address || null,
+      status: "new"
+    });
+    if (!error) saved++;
+  }
+
+  res.status(200).json({
+    scanned: items.length,
+    candidates: candidates.length,
+    saved,
+    ...(failures.length ? { note: `${failures.length} notizie non classificate (errore del provider IA)` } : {})
+  });
+};
+
+// Prova con response_format json_object (più affidabile quando supportato);
+// se il provider lo rifiuta (non tutti lo accettano), ritenta in modo
+// semplice ed estrae il JSON dalla risposta con una regex.
+async function callChatCompletion(baseUrl, apiKey, model, prompt, useJsonMode) {
+  const body = { model, messages: [{ role: "user", content: prompt }], temperature: 0 };
+  if (useJsonMode) body.response_format = { type: "json_object" };
+
+  const res = await fetch(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify(body)
+  });
+  if (!res.ok) {
+    if (useJsonMode) return callChatCompletion(baseUrl, apiKey, model, prompt, false);
+    throw new Error(`Provider IA: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+async function classifyWithAI({ baseUrl, apiKey, model, title, description }) {
+  const cleanDescription = description.replace(/<[^>]+>/g, "").slice(0, 500);
+  const prompt = `Sei un filtro per un'app di esplorazione urbana (urbex). Data una notizia, dimmi se riguarda un luogo abbandonato, in via di dismissione, o oggetto di sgombero/chiusura definitiva — non semplici lavori, eventi o cronaca generica.
+Rispondi SOLO con JSON valido, nessun altro testo, in questo formato esatto:
+{"relevant": true o false, "name": "nome del luogo se individuabile, altrimenti null", "category": "una tra ${CATEGORY_IDS.join("|")}, oppure null", "address": "indirizzo o zona se menzionati, altrimenti null", "summary": "riassunto di massimo 2 frasi, scritto con parole tue"}
+
+Titolo: ${title}
+Descrizione: ${cleanDescription}`;
+
+  const data = await callChatCompletion(baseUrl, apiKey, model, prompt, true);
+  const text = data.choices?.[0]?.message?.content || "{}";
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    const match = text.match(/\{[\s\S]*\}/);
+    if (match) return JSON.parse(match[0]);
+    throw new Error("Risposta del modello non interpretabile come JSON");
+  }
+}

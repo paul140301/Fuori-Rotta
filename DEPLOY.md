@@ -1,72 +1,70 @@
-# Fuori Rotta — Backend cloud (Supabase + Vercel)
+# Fuori Rotta — backend cloud (Supabase + Vercel)
 
-Questa cartella è l'intero progetto da mettere su Vercel: contiene sia i file statici della PWA sia le function serverless in `/api`. Copre:
+Cosa risolve questo pacchetto:
+1. **Il problema di Google Takeout** — i CSV delle liste personalizzate contengono URL senza coordinate leggibili; risolverli richiede di seguire un redirect lato server (il browser lo blocca per CORS).
+2. **Sync multi-device** — schedario, note, visite, categorie e impostazioni condivisi tra PC/iPad/iPhone invece che isolati nel localStorage di ciascuno.
+3. **Accesso da agente IA** — un'API REST (+ un server MCP) perché un modello a tua scelta (GPT, Mistral, Hermes, ecc.) possa leggere, creare e modificare i tuoi luoghi per conto tuo.
+4. **Scoperta assistita (tab News)** — cerca notizie locali su chiusure/sgomberi/edifici dismessi e le fa classificare da un modello IA a tua scelta (OpenAI, OpenRouter, Mistral, Groq, un endpoint locale — qualunque cosa parli l'API "chat completions" di OpenAI).
 
-1. **Sync multi-device** — schedario, note, visite, impostazioni condivisi tra PC/iPad/iPhone via Supabase.
-2. **Import Takeout** — risoluzione lato server dei link Google Maps senza coordinate.
-3. **Tab "News"** — scoperta automatica di notizie locali su chiusure/sgomberi/edifici dismessi, classificate da un LLM, da confermare a mano prima di finire nello schedario.
-
-Niente notifiche push in background: su un uso PC + iPad + iPhone (non tutti installati in standalone) il beneficio sarebbe parziale a fronte di parecchia complessità — il radar di prossimità resta quello della PWA, attivo quando l'app è aperta.
+Niente notifiche push in background: dato l'uso su PC/iPad/iPhone non tutti installati in standalone, il push su iOS sarebbe stato comunque inaffidabile — il radar di prossimità resta quello della PWA, attivo quando l'app è aperta.
 
 ## 1. Supabase
 
-1. Crea un progetto nuovo su [supabase.com](https://supabase.com) (piano Free va bene).
-2. **SQL Editor → New query** → incolla tutto `supabase/schema.sql` → Run. Crea `places`, `user_settings` e `news_items` con Row Level Security già attiva.
-   - Se avevi già eseguito una versione precedente dello schema (senza News), esegui invece `supabase/migration_news.sql` — aggiunge solo la tabella nuova, senza toccare quello che c'è già.
-3. **Authentication → Providers → Email**: attiva il provider, disattiva **"Confirm email"** (login email+password senza email di conferma di mezzo).
-4. **Project Settings → API**: copia `Project URL`, `anon public key` e `service_role key` (quest'ultima è segreta).
+1. Crea un progetto su [supabase.com](https://supabase.com) (piano Free va bene).
+2. **SQL Editor → New query** → incolla tutto `supabase/schema.sql` → Run. Crea `places`, `user_settings`, `api_tokens`, `categories` e `news_items`, tutte con Row Level Security attiva. Lo script è scritto per essere **sicuro da rieseguire** su un progetto già esistente (usa `if not exists`/`add column if not exists` ovunque) — se avevi già una versione precedente dello schema, esegui di nuovo l'intero file: aggiunge solo quello che manca.
+3. **Authentication → Providers → Email**: attiva il provider e disattiva **"Confirm email"** (l'app usa login email+password, non magic link — con la conferma attiva la registrazione richiederebbe comunque un'email con un link, con gli stessi rischi di redirect rotti).
+4. **Project Settings → API**: copia `Project URL`, `anon public key` e **`service_role key`** (quest'ultima è segreta, mai nel frontend — serve alle function che verificano i token da agente).
 
 ## 2. Vercel
 
-1. Metti questa cartella in un repo Git così com'è (root del repo = questa cartella).
-2. Su [vercel.com](https://vercel.com) → New Project → importa il repo.
-3. **Framework Preset: Other.** Build Command: vuoto. Output Directory: vuoto.
-4. **Settings → Environment Variables**: tutte le variabili di `.env.example` con i valori veri — incluse `ANTHROPIC_API_KEY` (da [console.anthropic.com](https://console.anthropic.com)) e `CRON_SECRET` (una stringa a caso, inventala tu).
-5. Deploy.
+1. Questa cartella è il progetto: contiene sia i file statici della PWA sia le function serverless (`api/`, `lib/`). `mcp-server/` fa eccezione — non va deployato, gira in locale (vedi punto 4).
+2. New Project → importa il repo. Framework Preset: **Other**. Build Command e Output Directory: vuoti.
+3. **Settings → Environment Variables**: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` da `.env.example`.
+4. Deploy.
+5. Compila anche `js/supabase-config.js` (frontend statico, non legge le env di Vercel) con `SUPABASE_URL`/`SUPABASE_ANON_KEY` — stessi valori del punto 3, ridistribuisci dopo averlo modificato.
 
-**Attenzione — le chiavi Supabase vanno messe in due posti diversi:**
-- Le function in `/api` le leggono dalle **Environment Variables di Vercel** (punto 4).
-- Il frontend (`js/supabase-config.js`) le legge da un **file JS statico** — vanno compilate lì a mano con `SUPABASE_URL`/`SUPABASE_ANON_KEY` (mai la service role key, quella resta solo lato server).
+## 3. Test rapido con curl
 
-## 3. La tab News: come funziona la parte automatica
-
-`vercel.json` include un cron che chiama `/api/news-search` **una volta al giorno** — qui il limite del piano Hobby di Vercel (max 1 esecuzione/giorno per i cron nativi) va benissimo, è esattamente la cadenza giusta per notizie locali, niente workaround serviti stavolta.
-
-Cosa fa ogni esecuzione:
-1. Interroga il feed RSS pubblico di Google News (query costruita da `NEWS_REGION_QUERY`, di default `"Treviso" OR "Veneto"` — modificalo nelle env se esplori altrove) con parole chiave tipo "chiude"/"abbandonato"/"sgombero".
-2. Per ogni notizia non ancora vista, chiede a Claude Haiku (modello economico, configurabile via `NEWS_MODEL`) se riguarda davvero un luogo potenzialmente interessante, e se sì estrae nome/categoria/indirizzo e un riassunto breve scritto con parole sue.
-3. Salva i candidati rilevanti in Supabase (`news_items`), visibili nella tab News dell'app.
-
-Il bottone "Cerca novità ora" nell'app chiama lo stesso endpoint su richiesta, senza aspettare il giorno dopo.
-
-**Il geocoding non avviene qui.** Succede al volo, uno alla volta, solo quando clicchi "Aggiungi alla mappa" su una singola notizia (`/api/geocode`, proxy verso Nominatim/OpenStreetMap) — farlo in blocco per tutte le notizie del giorno rischierebbe di superare il limite di 10 secondi delle function su piano Hobby, oltre a martellare un servizio gratuito che chiede esplicitamente di non fare richieste a raffica.
-
-## 4. Test rapidi con curl
-
-Risolvere un URL Google Maps (nessuna autenticazione richiesta):
+Risolvere un URL Google Maps (nessuna autenticazione, non tocca il database):
 ```bash
 curl -X POST https://<tuo-dominio>.vercel.app/api/resolve-url \
   -H "Content-Type: application/json" \
   -d '{"urls":["https://maps.google.com/@45.671,11.918,15z"]}'
 ```
 
-Geocodificare un indirizzo o un nome di luogo:
-```bash
-curl "https://<tuo-dominio>.vercel.app/api/geocode?q=Treviso+centro"
-```
+`/api/import-takeout` richiede una sessione utente vera (token Supabase preso da `supabase.auth.getSession()`), quindi ha senso solo dal frontend.
 
-Lanciare la ricerca news a mano (serve il CRON_SECRET, non un utente):
-```bash
-curl -X POST https://<tuo-dominio>.vercel.app/api/news-search \
-  -H "x-cron-secret: <CRON_SECRET>"
-```
+## 4. API per agenti IA
 
-`/api/import-takeout` richiede invece un utente vero loggato (`Authorization: Bearer <access_token>` da `supabase.auth.getSession()` nel browser) — non è ancora richiamato dal frontend, l'import Takeout per ora resta quello client-side esistente (CSV/GeoJSON con coordinate già presenti); questa function serve per il caso specifico dei link senza coordinate, da collegare quando serve davvero.
+Vedi `openapi.json` per la spec completa, e `mcp-server/README.md` per il server MCP standalone. In breve:
 
-## 5. Limiti onesti
+1. Nell'app → Impostazioni → **"Accesso per agenti IA"** → genera un token (`frk_...`).
+2. Un agente lo usa nell'header `Authorization: Bearer frk_...` su `/api/places` (GET/POST) e `/api/places/{id}` (GET/PATCH/DELETE) — funziona con qualunque framework di tool-calling in grado di leggere una spec OpenAPI o chiamare una REST API semplice.
+3. Per client che parlano MCP nativamente (es. Claude Desktop), usa invece `mcp-server/` — stesso token, stessa API sotto il cofano.
 
-- **Risoluzione URL Takeout non garantita al 100%.** Se un link carica le coordinate via JavaScript invece che nel redirect HTTP, restano `null` e vanno inserite a mano.
-- **La classificazione LLM delle notizie non è infallibile** — può segnalare cose irrilevanti o perdersi notizie vere. Per questo ogni elemento resta "da confermare": non finisce mai nello schedario senza un click esplicito.
-- **La copertura dipende da cosa Google News indicizza per la tua zona.** Se le testate locali non sono ben rappresentate lì, i risultati saranno scarsi indipendentemente da tutto il resto.
-- **Il geocoding può non trovare nulla** per indirizzi vaghi ("una fabbrica in zona industriale") — l'app te lo segnala e lascia il form compilabile a mano, coordinate incluse.
-- **Costo:** ogni notizia nuova classificata è una chiamata all'API Anthropic (Haiku, economico ma non gratuito). Con una query geografica ristretta e una volta al giorno, il volume resta basso.
+Un token dà pieno accesso in lettura/scrittura/cancellazione ai luoghi dell'account a cui appartiene: revocalo dall'app se sospetti sia stato esposto.
+
+## 5. Categorie dei luoghi
+
+Non sono più un elenco fisso: si gestiscono in Impostazioni → "Categorie dei luoghi" (aggiungi, rinomina, elimina). Al primo accesso di ogni account vengono seminate automaticamente le 10 di default. Eliminare una categoria riassegna ad "Altro" i luoghi che la usavano — non li elimina. `GET /api/categories` le espone anche a un agente, con lo stesso token da agente (utile prima di categorizzare qualcosa in modo coerente, ma non obbligatorio: `/api/places` accetta comunque qualunque stringa come categoria).
+
+## 6. Tab News
+
+Cerca su Google News (RSS pubblico, nessuna chiave richiesta) notizie locali su chiusure/sgomberi/edifici dismessi, le fa classificare da un modello IA a tua scelta, e salva i candidati rilevanti da confermare a mano. Per usarla:
+
+1. In Impostazioni → **"IA per la tab News"**, inserisci una chiave API di un qualunque provider compatibile con l'API "chat completions" di OpenAI: OpenAI stesso, [OpenRouter](https://openrouter.ai) (Base URL `https://openrouter.ai/api/v1`, un id modello tipo `mistralai/mistral-small`), Mistral, Groq, un endpoint locale (Ollama/LM Studio esposto pubblicamente), ecc.
+2. Nella tab News, premi **"Cerca novità ora"**. Non c'è un cron automatico — lo lanci quando vuoi.
+3. Per ogni candidato: "Aggiungi alla mappa" apre il form di un nuovo luogo pre-compilato (nome, categoria, note); se l'IA ha suggerito un indirizzo ma non coordinate, `/api/geocode` (proxy verso Nominatim/OpenStreetMap, senza chiave) le risolve al volo quando premi il bottone.
+
+La chiave IA vive in chiaro nella colonna `ai_api_key` di `user_settings`, protetta solo dalla Row Level Security di Supabase (nessuna cifratura applicativa aggiuntiva) — accettabile per un progetto personale a singolo utente, da tenere a mente se mai aprissi l'app ad altri account.
+
+## 7. Limiti onesti
+
+- **Risoluzione URL non garantita al 100%.** Se un link Google Maps carica le coordinate via JavaScript invece che nel redirect HTTP, `lat`/`lng` tornano `null` e il luogo va aggiunto a mano.
+- **Import a blocchi.** Il piano Hobby di Vercel taglia le function a 10 secondi: `/api/import-takeout` accetta max 150 righe a chiamata.
+- **Nessun limite di scrittura per i token agente.** Un token può creare/modificare/eliminare qualunque luogo dell'account — non c'è una modalità "sola lettura" out-of-the-box (vedi `mcp-server/README.md` per come restringerla se serve).
+- **La tab News dipende dalla tua chiave IA.** Ogni ricerca classifica fino a 15 notizie nuove, una chiamata al modello ciascuna: il costo (se il provider lo prevede) è a tuo carico, e la qualità dei suggerimenti dipende dal modello scelto.
+
+## 8. Fase successiva — se vuoi collegare anche tu il frontend
+
+Il frontend (`js/db.js`) parla già con Supabase per l'app normale. Se in futuro vuoi che l'app stessa mostri/gestisca i token in modo diverso, o aggiungere altri endpoint per l'agente, la struttura in `api/` e `lib/` è pensata per essere estesa senza toccare il resto.

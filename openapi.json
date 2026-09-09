@@ -1,0 +1,161 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Fuori Rotta — Places API",
+    "description": "API per creare, leggere, aggiornare ed eliminare luoghi abbandonati tracciati nell'app Fuori Rotta. Pensata per essere usata da un agente IA (qualsiasi modello con tool-calling: GPT, Mistral, Hermes, ecc.) per conto dell'utente proprietario del token.",
+    "version": "1.0.0"
+  },
+  "servers": [{ "url": "https://TUO-DOMINIO.vercel.app/api" }],
+  "security": [{ "bearerAuth": [] }],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Token generato nell'app in Impostazioni → \"Accesso per agenti IA\" (prefisso frk_)."
+      }
+    },
+    "schemas": {
+      "Place": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "lat": { "type": "number" },
+          "lng": { "type": "number" },
+          "category": {
+            "type": "string",
+            "description": "Chiave di una categoria esistente (vedi GET /categories), o una stringa libera — le categorie sono personalizzabili dall'utente in Impostazioni. Se non riconosciuta, l'app la mostra come 'Altro'."
+          },
+          "accessibility": { "type": "string", "enum": ["unknown", "easy", "medium", "hard", "sealed"] },
+          "source": { "type": "string" },
+          "notes": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "visited": { "type": "boolean" },
+          "visitCount": { "type": "integer" },
+          "lastVisited": { "type": "string", "format": "date-time", "nullable": true },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "PlaceInput": {
+        "type": "object",
+        "required": ["name", "lat", "lng"],
+        "properties": {
+          "name": { "type": "string" },
+          "lat": { "type": "number" },
+          "lng": { "type": "number" },
+          "category": { "type": "string" },
+          "accessibility": { "type": "string" },
+          "notes": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "source": { "type": "string" }
+        }
+      },
+      "PlacePatch": {
+        "type": "object",
+        "description": "Come PlaceInput ma tutti i campi opzionali, più visited/visitCount.",
+        "properties": {
+          "name": { "type": "string" },
+          "lat": { "type": "number" },
+          "lng": { "type": "number" },
+          "category": { "type": "string" },
+          "accessibility": { "type": "string" },
+          "notes": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "visited": { "type": "boolean" },
+          "visitCount": { "type": "integer" }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/categories": {
+      "get": {
+        "operationId": "listCategories",
+        "summary": "Elenca le categorie attuali dell'utente (personalizzabili in Impostazioni)",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "categories": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": { "type": "string" },
+                          "label": { "type": "string" },
+                          "color": { "type": "string" },
+                          "minutes": { "type": "integer" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/places": {
+      "get": {
+        "operationId": "listPlaces",
+        "summary": "Elenca i luoghi, con filtri opzionali",
+        "parameters": [
+          { "name": "category", "in": "query", "schema": { "type": "string" } },
+          { "name": "visited", "in": "query", "schema": { "type": "boolean" } },
+          { "name": "q", "in": "query", "description": "Cerca in nome e note", "schema": { "type": "string" } },
+          { "name": "near_lat", "in": "query", "schema": { "type": "number" } },
+          { "name": "near_lng", "in": "query", "schema": { "type": "number" } },
+          { "name": "radius_km", "in": "query", "description": "Default 10, usato solo insieme a near_lat/near_lng", "schema": { "type": "number" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 100, "maximum": 200 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "places": { "type": "array", "items": { "$ref": "#/components/schemas/Place" } }, "count": { "type": "integer" } } } } }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createPlace",
+        "summary": "Crea un nuovo luogo",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlaceInput" } } } },
+        "responses": {
+          "201": { "description": "Creato", "content": { "application/json": { "schema": { "type": "object", "properties": { "place": { "$ref": "#/components/schemas/Place" } } } } } },
+          "400": { "description": "Dati non validi" }
+        }
+      }
+    },
+    "/places/{id}": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+      "get": {
+        "operationId": "getPlace",
+        "summary": "Dettaglio di un luogo",
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "object", "properties": { "place": { "$ref": "#/components/schemas/Place" } } } } } },
+          "404": { "description": "Non trovato" }
+        }
+      },
+      "patch": {
+        "operationId": "updatePlace",
+        "summary": "Aggiorna uno o più campi di un luogo (es. segnarlo visitato, aggiungere note, ricategorizzarlo)",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlacePatch" } } } },
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "object", "properties": { "place": { "$ref": "#/components/schemas/Place" } } } } } },
+          "404": { "description": "Non trovato" }
+        }
+      },
+      "delete": {
+        "operationId": "deletePlace",
+        "summary": "Elimina un luogo",
+        "responses": { "204": { "description": "Eliminato" }, "404": { "description": "Non trovato" } }
+      }
+    }
+  }
+}

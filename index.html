@@ -125,6 +125,22 @@
     <div id="itinResult" class="itin-result"></div>
   </section>
 
+  <!-- NEWS -->
+  <section id="view-news" class="view hidden">
+    <div class="view-head">
+      <p class="eyebrow">05 — Scoperte</p>
+      <h2>News</h2>
+    </div>
+    <div class="news-toolbar">
+      <button id="btnNewsRefresh" class="chip-btn">🔎 Cerca novità ora</button>
+      <span id="newsStatus" class="hint"></span>
+    </div>
+    <p class="hint news-disclaimer">
+      Notizie locali filtrate da un modello IA (a tua scelta, configurato in Impostazioni) — non sempre precise: ogni luogo va confermato a mano, coordinate comprese, prima di finire nello schedario.
+    </p>
+    <ul id="newsList" class="news-list"></ul>
+  </section>
+
 </main>
 
 <nav class="bottomnav">
@@ -143,6 +159,10 @@
   <button class="nav-btn" data-view="view-itinerary">
     <svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.6" d="M4 19c3-6 4-9 8-9s2 6 6 6"/><circle cx="4" cy="19" r="1.6" fill="currentColor"/><circle cx="18" cy="16" r="1.6" fill="currentColor"/></svg>
     <span>Itinerario</span>
+  </button>
+  <button class="nav-btn" data-view="view-news">
+    <svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" d="M5 4h11l3 3v13H5V4Z"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M8 9h7M8 12.5h7M8 16h4"/></svg>
+    <span>News</span>
   </button>
   <button id="btnSettingsSidebar" class="nav-btn nav-btn-settings" aria-label="Impostazioni">
     <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6a.5.5 0 0 0 .1-.6l-2-3.5a.5.5 0 0 0-.6-.2l-2.5 1a7.7 7.7 0 0 0-1.7-1L14.4 2a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4l-.4 2.7a7.7 7.7 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.5a.5.5 0 0 0 .1.6L4.4 11a7.6 7.6 0 0 0 0 2l-2.1 1.6a.5.5 0 0 0-.1.6l2 3.5a.5.5 0 0 0 .6.2l2.5-1c.5.4 1.1.8 1.7 1l.4 2.7a.5.5 0 0 0 .5.4h4a.5.5 0 0 0 .5-.4l.4-2.7c.6-.2 1.2-.6 1.7-1l2.5 1a.5.5 0 0 0 .6-.2l2-3.5a.5.5 0 0 0-.1-.6L19.4 13Zm-7.4 2.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z"/></svg>
@@ -184,19 +204,15 @@
       <label>Accessibilità
         <select id="fAccess"></select>
       </label>
-      <label>Provenienza
-        <select id="fSource">
-          <option value="manual">Inserito a mano</option>
-          <option value="google">Google Maps (lista Urbex)</option>
-          <option value="urbexology">Urbexology</option>
-        </select>
-      </label>
       <label>Note
         <textarea id="fNotes" rows="3" placeholder="Accessi, rischi, orari migliori, cosa fotografare…"></textarea>
       </label>
-      <label class="checkbox-row">
-        <input id="fVisited" type="checkbox" />
-        Ci sono già stato
+      <label>Quante volte ci sono stato
+        <div class="stepper-row">
+          <button type="button" id="fVisitDec" class="chip-btn">−</button>
+          <input id="fVisitCount" type="number" min="0" step="1" value="0" />
+          <button type="button" id="fVisitInc" class="chip-btn">+</button>
+        </div>
       </label>
 
       <div class="modal-actions">
@@ -249,6 +265,15 @@
       </section>
 
       <section class="settings-section">
+        <p class="eyebrow">Categorie dei luoghi</p>
+        <div class="import-row">
+          <input id="newCategoryLabel" type="text" placeholder="Nuova categoria" style="flex:1;min-width:160px" />
+          <button id="btnAddCategory" class="chip-btn">➕ Aggiungi</button>
+        </div>
+        <ul id="categoryManagerList" class="category-manager-list"></ul>
+      </section>
+
+      <section class="settings-section">
         <p class="eyebrow">Rilevamento</p>
         <label class="checkbox-row">
           <input id="sNotify" type="checkbox" />
@@ -276,6 +301,42 @@
         </div>
         <p class="hint" id="placesTotalHint"></p>
       </section>
+
+      <section class="settings-section">
+        <p class="eyebrow">Accesso per agenti IA</p>
+        <p class="hint">
+          Genera un token perché un agente (GPT, Mistral, Hermes, un server MCP, ecc.) possa leggere e modificare i tuoi luoghi per conto tuo. Il valore in chiaro si vede una volta sola, subito dopo la generazione — dopo resta solo il nome che gli dai, per riconoscerlo nella lista.
+        </p>
+        <div class="import-row">
+          <input id="tokenLabelInput" type="text" placeholder="Nome (es. \"Assistente urbex\")" style="flex:1;min-width:160px" />
+          <button id="btnCreateToken" class="chip-btn">🔑 Genera token</button>
+        </div>
+        <div id="newTokenBox" class="new-token-box hidden">
+          <code id="newTokenValue"></code>
+          <button id="btnCopyToken" class="chip-btn">Copia</button>
+        </div>
+        <ul id="tokenList" class="token-list"></ul>
+      </section>
+
+      <section class="settings-section">
+        <p class="eyebrow">IA per la tab News</p>
+        <p class="hint">
+          Qualsiasi provider compatibile con l'API "chat completions" di OpenAI — OpenAI stesso, OpenRouter, Mistral, Groq, un endpoint locale, ecc. Con OpenRouter: Base URL <code>https://openrouter.ai/api/v1</code>, Modello un id tipo <code>mistralai/mistral-small</code>. La chiave resta nel tuo database Supabase, protetta come tutto il resto dal login — non è cifrata separatamente.
+        </p>
+        <label>Chiave API
+          <input id="aiApiKey" type="password" placeholder="sk-... oppure sk-or-..." autocomplete="off" />
+        </label>
+        <label>Base URL
+          <input id="aiBaseUrl" type="text" placeholder="https://api.openai.com/v1" />
+        </label>
+        <label>Modello
+          <input id="aiModel" type="text" placeholder="gpt-4o-mini" />
+        </label>
+        <label>Query regione (per la ricerca notizie)
+          <input id="newsRegionQuery" type="text" placeholder='"Treviso" OR "Veneto"' />
+        </label>
+        <button id="btnSaveAISettings" class="chip-btn">💾 Salva impostazioni IA</button>
+      </section>
     </div>
   </div>
 </div>
@@ -286,11 +347,13 @@
 <script src="js/auth.js"></script>
 <script src="js/categories.js"></script>
 <script src="js/db.js"></script>
+<script src="js/categoriesStore.js"></script>
 <script src="js/geo.js"></script>
 <script src="js/importer.js"></script>
 <script src="js/itinerary.js"></script>
 <script src="js/map.js"></script>
 <script src="js/radar.js"></script>
+<script src="js/news.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

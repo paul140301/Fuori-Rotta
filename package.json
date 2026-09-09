@@ -4,6 +4,7 @@
   "private": true,
   "description": "Backend serverless (Vercel) + schema Supabase per Fuori Rotta — Urbex Companion",
   "dependencies": {
-    "@supabase/supabase-js": "^2.45.0"
+    "@supabase/supabase-js": "^2.45.0",
+    "fast-xml-parser": "^5.11.0"
   }
 }

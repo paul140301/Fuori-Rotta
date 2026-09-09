@@ -1,5 +1,5 @@
-const SHELL_CACHE = "fr-shell-v5";
-const RUNTIME_CACHE = "fr-runtime-v5";
+const SHELL_CACHE = "fr-shell-v6";
+const RUNTIME_CACHE = "fr-runtime-v6";
 
 const SHELL_FILES = [
   "./",
@@ -9,12 +9,14 @@ const SHELL_FILES = [
   "./js/supabase-config.js",
   "./js/auth.js",
   "./js/db.js",
+  "./js/categoriesStore.js",
   "./js/geo.js",
   "./js/categories.js",
   "./js/itinerary.js",
   "./js/importer.js",
   "./js/map.js",
   "./js/radar.js",
+  "./js/news.js",
   "./js/app.js",
   "./icons/icon-192.png",
   "./icons/icon-512.png",

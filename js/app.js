@@ -60,6 +60,7 @@ function switchView(viewId) {
       renderMapMarkers();
       if (currentPosition) MapView.setMe(currentPosition.lat, currentPosition.lng);
       MapView.enableLongPressAdd((latlng) => {
+        pendingNewsItemId = null;
         MapView.showDraftMarker(latlng.lat, latlng.lng);
         openPlaceModal(null, { lat: latlng.lat, lng: latlng.lng });
       });
@@ -68,6 +69,14 @@ function switchView(viewId) {
   }
   if (viewId === "view-places") renderPlacesList();
   if (viewId === "view-itinerary") renderItinCandidates();
+  if (viewId === "view-news") {
+    loadNewsItems()
+      .then(renderNewsList)
+      .catch((e) => {
+        console.error(e);
+        toast("Errore nel caricare le news.");
+      });
+  }
 }
 
 // ---------- Radar + Nearby ----------
@@ -138,7 +147,7 @@ function renderPlacesList() {
     places.sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  document.getElementById("placesCount").textContent = `${places.length} luogo${places.length === 1 ? "" : "i"}`;
+  document.getElementById("placesCount").textContent = `${places.length} luog${places.length === 1 ? "o" : "hi"}`;
 
   const list = document.getElementById("placesList");
   if (!places.length) {
@@ -290,13 +299,18 @@ function openPlaceModal(id, prefillCoords) {
   document.getElementById("fPaste").value = "";
   document.getElementById("fCategory").value = place?.category || "other";
   document.getElementById("fAccess").value = place?.accessibility || "unknown";
-  document.getElementById("fSource").value = place?.source || (prefillCoords ? "manual" : "manual");
   document.getElementById("fNotes").value = place?.notes || "";
-  document.getElementById("fVisited").checked = !!place?.visited;
+  document.getElementById("fVisitCount").value = place?.visitCount || 0;
   document.getElementById("btnDeletePlace").classList.toggle("hidden", !place);
 
   openModal("modalPlace");
   if (prefillCoords) document.getElementById("fName").focus();
+}
+
+function stepVisitCount(delta) {
+  const input = document.getElementById("fVisitCount");
+  const next = Math.max(0, (parseInt(input.value, 10) || 0) + delta);
+  input.value = next;
 }
 
 async function savePlaceFromModal() {
@@ -306,8 +320,9 @@ async function savePlaceFromModal() {
   if (!name) return toast("Dai un nome al luogo.");
   if (isNaN(lat) || isNaN(lng)) return toast("Coordinate mancanti: incollale o usa il GPS.");
 
-  const wasVisited = editingPlaceId ? !!DB.get(editingPlaceId)?.visited : false;
-  const nowVisited = document.getElementById("fVisited").checked;
+  const prev = editingPlaceId ? DB.get(editingPlaceId) : null;
+  const prevCount = prev?.visitCount || 0;
+  const nextCount = Math.max(0, parseInt(document.getElementById("fVisitCount").value, 10) || 0);
 
   const place = {
     id: editingPlaceId || undefined,
@@ -316,21 +331,19 @@ async function savePlaceFromModal() {
     lng,
     category: document.getElementById("fCategory").value,
     accessibility: document.getElementById("fAccess").value,
-    source: document.getElementById("fSource").value,
+    source: prev?.source || "manual",
     notes: document.getElementById("fNotes").value.trim(),
-    visited: nowVisited
+    visited: nextCount > 0,
+    visitCount: nextCount
   };
-  // Se il flag "già stato" passa da false a true da qui, conta come una visita.
-  if (nowVisited && !wasVisited) {
-    const prev = editingPlaceId ? DB.get(editingPlaceId) : null;
-    place.visitCount = (prev?.visitCount || 0) + 1;
-    place.lastVisited = Date.now();
-  }
+  // Se il numero di visite è aumentato da qui, è una visita appena registrata.
+  if (nextCount > prevCount) place.lastVisited = Date.now();
 
   const btn = document.getElementById("btnSavePlace");
   btn.disabled = true;
   try {
     await DB.upsert(place);
+    await markPendingNewsItemAdded();
     closeModals();
     refreshAllData();
     toast("Salvato su Supabase.");
@@ -365,7 +378,197 @@ function openSettingsModal() {
   document.getElementById("sHomeLng").value = s.homeLng ?? "";
   document.getElementById("placesTotalHint").textContent = `${DB.all().length} luoghi salvati sul tuo account, sincronizzati su tutti i device.`;
   syncNotifyChip();
+  document.getElementById("newTokenBox").classList.add("hidden");
+  loadTokens();
+  renderCategoryManager();
+  loadAISettingsIntoForm();
   openModal("modalSettings");
+}
+
+// ---------- Categorie ----------
+
+function refreshCategorySelects() {
+  const fCategory = document.getElementById("fCategory");
+  const filterCategory = document.getElementById("filterCategory");
+  const prevF = fCategory.value;
+  const prevFilter = filterCategory.value;
+
+  fillSelect(fCategory, categoryList());
+  fillSelect(filterCategory, categoryList(), { placeholder: "Tutte le categorie" });
+
+  if ([...fCategory.options].some((o) => o.value === prevF)) fCategory.value = prevF;
+  if ([...filterCategory.options].some((o) => o.value === prevFilter)) filterCategory.value = prevFilter;
+}
+
+function renderCategoryManager() {
+  const list = document.getElementById("categoryManagerList");
+  list.innerHTML = Object.entries(CATEGORIES)
+    .map(
+      ([key, c]) => `<li class="category-item" data-key="${key}">
+        <span class="category-dot" style="background:${c.color}"></span>
+        <input class="category-label-input" data-key="${key}" value="${escapeHTML(c.label)}" />
+        ${key === "other" ? "" : `<button class="token-revoke category-delete" data-key="${key}">Elimina</button>`}
+      </li>`
+    )
+    .join("");
+
+  list.querySelectorAll(".category-label-input").forEach((input) => {
+    input.addEventListener("change", async () => {
+      const key = input.dataset.key;
+      const prevLabel = CATEGORIES[key].label;
+      try {
+        await CategoriesStore.rename(key, input.value);
+        refreshCategorySelects();
+        refreshAllData();
+        toast("Categoria rinominata.");
+      } catch (e) {
+        input.value = prevLabel;
+        toast(`Errore: ${e.message}`);
+      }
+    });
+  });
+
+  list.querySelectorAll(".category-delete").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const key = btn.dataset.key;
+      if (!confirm(`Eliminare la categoria "${CATEGORIES[key].label}"? I luoghi che la usano passeranno ad "Altro".`)) return;
+      try {
+        await CategoriesStore.remove(key);
+        renderCategoryManager();
+        refreshCategorySelects();
+        refreshAllData();
+        toast("Categoria eliminata.");
+      } catch (e) {
+        toast(`Errore: ${e.message}`);
+      }
+    });
+  });
+}
+
+async function handleAddCategory() {
+  const input = document.getElementById("newCategoryLabel");
+  const label = input.value.trim();
+  if (!label) return;
+  try {
+    await CategoriesStore.add(label);
+    input.value = "";
+    renderCategoryManager();
+    refreshCategorySelects();
+    toast("Categoria aggiunta.");
+  } catch (e) {
+    toast(`Errore: ${e.message}`);
+  }
+}
+
+// ---------- Impostazioni IA (tab News) ----------
+
+async function loadAISettingsIntoForm() {
+  try {
+    const { data: userData } = await sb.auth.getUser();
+    const { data } = await sb
+      .from("user_settings")
+      .select("ai_base_url, ai_api_key, ai_model, news_region_query")
+      .eq("user_id", userData.user.id)
+      .maybeSingle();
+    document.getElementById("aiApiKey").value = data?.ai_api_key || "";
+    document.getElementById("aiBaseUrl").value = data?.ai_base_url || "";
+    document.getElementById("aiModel").value = data?.ai_model || "";
+    document.getElementById("newsRegionQuery").value = data?.news_region_query || "";
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+async function saveAISettingsFromForm() {
+  const btn = document.getElementById("btnSaveAISettings");
+  btn.disabled = true;
+  try {
+    const { data: userData } = await sb.auth.getUser();
+    const patch = {
+      user_id: userData.user.id,
+      ai_api_key: document.getElementById("aiApiKey").value.trim() || null,
+      ai_base_url: document.getElementById("aiBaseUrl").value.trim() || null,
+      ai_model: document.getElementById("aiModel").value.trim() || null,
+      news_region_query: document.getElementById("newsRegionQuery").value.trim() || null
+    };
+    const { error } = await sb.from("user_settings").upsert(patch, { onConflict: "user_id" });
+    if (error) throw error;
+    toast("Impostazioni IA salvate.");
+  } catch (e) {
+    toast(`Errore: ${e.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function authedFetch(path, options = {}) {
+  const { data } = await sb.auth.getSession();
+  const token = data?.session?.access_token;
+  if (!token) throw new Error("Sessione scaduta, ricarica la pagina.");
+  const res = await fetch(path, {
+    ...options,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...(options.headers || {}) }
+  });
+  const text = await res.text();
+  const body = text ? JSON.parse(text) : {};
+  if (!res.ok) throw new Error(body.error || `Errore ${res.status}`);
+  return body;
+}
+
+async function loadTokens() {
+  const list = document.getElementById("tokenList");
+  try {
+    const { tokens } = await authedFetch("/api/tokens");
+    if (!tokens.length) {
+      list.innerHTML = `<li class="empty-hint">Nessun token attivo.</li>`;
+      return;
+    }
+    list.innerHTML = tokens
+      .map(
+        (t) => `<li class="token-item" data-id="${t.id}">
+          <div class="token-item-main">
+            <strong>${escapeHTML(t.label)}</strong>
+            <span>Creato ${timeAgo(new Date(t.created_at).getTime())}${t.last_used_at ? " · usato " + timeAgo(new Date(t.last_used_at).getTime()) : " · mai usato"}</span>
+          </div>
+          <button class="token-revoke" data-id="${t.id}">Revoca</button>
+        </li>`
+      )
+      .join("");
+    list.querySelectorAll(".token-revoke").forEach((btn) => {
+      btn.addEventListener("click", () => revokeToken(btn.dataset.id));
+    });
+  } catch (e) {
+    list.innerHTML = `<li class="empty-hint">Errore nel caricare i token: ${escapeHTML(e.message)}</li>`;
+  }
+}
+
+async function createToken() {
+  const input = document.getElementById("tokenLabelInput");
+  const label = input.value.trim() || "Agente IA";
+  const btn = document.getElementById("btnCreateToken");
+  btn.disabled = true;
+  try {
+    const data = await authedFetch("/api/tokens", { method: "POST", body: JSON.stringify({ label }) });
+    document.getElementById("newTokenValue").textContent = data.token;
+    document.getElementById("newTokenBox").classList.remove("hidden");
+    input.value = "";
+    loadTokens();
+  } catch (e) {
+    toast(`Errore: ${e.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function revokeToken(id) {
+  if (!confirm("Revocare questo token? Chi lo usa smette di funzionare da subito.")) return;
+  try {
+    await authedFetch(`/api/tokens/${id}`, { method: "DELETE" });
+    toast("Token revocato.");
+    loadTokens();
+  } catch (e) {
+    toast(`Errore: ${e.message}`);
+  }
 }
 
 function syncNotifyChip() {
@@ -404,6 +607,7 @@ function closeModals() {
   document.getElementById("modalRoot").classList.add("hidden");
   document.querySelectorAll(".modal").forEach((m) => m.classList.add("hidden"));
   editingPlaceId = null;
+  pendingNewsItemId = null;
   if (mapInitialized) MapView.clearDraftMarker();
 }
 
@@ -503,7 +707,10 @@ async function init() {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
   });
 
-  document.getElementById("fabAdd").addEventListener("click", () => openPlaceModal(null));
+  document.getElementById("fabAdd").addEventListener("click", () => {
+    pendingNewsItemId = null;
+    openPlaceModal(null);
+  });
   document.getElementById("btnSettings").addEventListener("click", openSettingsModal);
   document.getElementById("btnSettingsSidebar").addEventListener("click", openSettingsModal);
   document.querySelectorAll(".modal-close").forEach((b) => b.addEventListener("click", closeModals));
@@ -511,6 +718,8 @@ async function init() {
 
   document.getElementById("btnSavePlace").addEventListener("click", savePlaceFromModal);
   document.getElementById("btnDeletePlace").addEventListener("click", deletePlaceFromModal);
+  document.getElementById("fVisitDec").addEventListener("click", () => stepVisitCount(-1));
+  document.getElementById("fVisitInc").addEventListener("click", () => stepVisitCount(1));
 
   document.getElementById("fPaste").addEventListener("input", (e) => {
     const coords = parseFreeformCoords(e.target.value);
@@ -593,6 +802,19 @@ async function init() {
   });
   document.getElementById("btnExportJSON").addEventListener("click", handleExportJSON);
   document.getElementById("btnSignOut").addEventListener("click", signOutAndReload);
+  document.getElementById("btnCreateToken").addEventListener("click", createToken);
+  document.getElementById("btnCopyToken").addEventListener("click", async () => {
+    const value = document.getElementById("newTokenValue").textContent;
+    try {
+      await navigator.clipboard.writeText(value);
+      toast("Copiato.");
+    } catch (e) {
+      toast("Copia manualmente: il clipboard non è disponibile qui.");
+    }
+  });
+  document.getElementById("btnAddCategory").addEventListener("click", handleAddCategory);
+  document.getElementById("btnSaveAISettings").addEventListener("click", saveAISettingsFromForm);
+  document.getElementById("btnNewsRefresh").addEventListener("click", refreshNewsFromServer);
 
   // ---------- Accesso + caricamento dati da Supabase ----------
   initAuthForm();
@@ -607,6 +829,14 @@ async function init() {
   } catch (e) {
     console.error(e);
     toast("Errore nel caricare i luoghi da Supabase. Controlla js/supabase-config.js e lo schema.");
+  }
+
+  try {
+    await CategoriesStore.load();
+    refreshCategorySelects();
+  } catch (e) {
+    console.error(e);
+    toast("Errore nel caricare le categorie, uso quelle di default.");
   }
 
   // Geolocalizzazione
