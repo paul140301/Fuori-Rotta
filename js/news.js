@@ -125,6 +125,7 @@ async function refreshNewsFromServer() {
   let scanned = 0;
   let note = "";
   let failedRounds = 0;
+  let rateWaits = 0;
   try {
     for (let round = 1; round <= MAX_ROUNDS; round++) {
       status.textContent = `Cerco novità… (giro ${round}, esaminate ${totalExamined}, nuove ${totalSaved})`;
@@ -151,6 +152,18 @@ async function refreshNewsFromServer() {
       totalExamined += body.examined ?? body.candidates;
       if (body.note) note = body.note;
       loadNewsItems().then(renderNewsList).catch(() => {});
+
+      // limite del provider (429): aspetta e riprova invece di fermarti
+      if (body.rateLimited && body.saved + (body.irrelevant || 0) === 0) {
+        if (++rateWaits > 5) break;
+        for (let t = 25; t > 0; t--) {
+          status.textContent = `Limite del provider IA raggiunto, riprovo tra ${t}s… (esaminate ${totalExamined}, nuove ${totalSaved})`;
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+        continue;
+      }
+      rateWaits = 0;
+      await new Promise((r) => setTimeout(r, 1500)); // pausa fra i giri per non saturare i limiti al minuto
 
       // niente da esaminare, oppure nessuna notizia salvata (errori del provider): fermati
       if (body.candidates === 0 || body.saved + (body.irrelevant || 0) === 0) break;

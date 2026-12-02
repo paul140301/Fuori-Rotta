@@ -151,6 +151,7 @@ async function handler(req, res) {
     examined: candidates.length - skipped,
     saved,
     irrelevant: rowsToInsert.length - relevantCount,
+    rateLimited: failures.some((f) => /HTTP 429/.test(f)),
     ...(failures.length ? { note: `${failures.length} notizie non classificate. Primo errore: ${failures[0]}` } : {})
   });
 }
