@@ -19,7 +19,13 @@ const CATEGORY_IDS = [
   "rural", "infrastructure", "underground", "leisure", "other"
 ];
 
+// Budget di tempo: sui piani Hobby di Vercel la function ha ~10s. Teniamo
+// tutto sotto i 9s e le notizie che non fanno in tempo restano da esaminare
+// al giro successivo (non vengono salvate).
+const BUDGET_MS = 8500;
+
 async function handler(req, res) {
+  const deadline = Date.now() + BUDGET_MS;
   if (req.method !== "POST") return res.status(405).json({ error: "Metodo non consentito" });
 
   const supabase = supabaseForRequest(req);
@@ -51,7 +57,7 @@ async function handler(req, res) {
   try {
     const rssRes = await fetch(rssUrl, {
       headers: { "User-Agent": "Mozilla/5.0 (compatible; FuoriRottaBot/1.0)" },
-      signal: AbortSignal.timeout(6000)
+      signal: AbortSignal.timeout(3500)
     });
     if (!rssRes.ok) throw new Error(`HTTP ${rssRes.status}`);
     const xml = await rssRes.text();
@@ -70,7 +76,7 @@ async function handler(req, res) {
   // restituisce una pagina di errore testuale, non JSON — da qui l'errore
   // "Unexpected token" nel frontend). In parallelo il tempo totale è quello
   // della chiamata più lenta, non la somma di tutte.
-  const candidates = items.filter((it) => it.link && !existingUrls.has(it.link)).slice(0, 6);
+  const candidates = items.filter((it) => it.link && !existingUrls.has(it.link)).slice(0, 5);
 
   const results = await Promise.all(
     candidates.map(async (item) => {
@@ -81,6 +87,9 @@ async function handler(req, res) {
       const parsedDate = item.pubDate ? new Date(String(item.pubDate)) : null;
       const pubDate = parsedDate && !isNaN(parsedDate) ? parsedDate.toISOString() : null;
 
+      const remaining = deadline - Date.now() - 1200; // margine per il salvataggio
+      if (remaining < 1500) return { ok: true, skipped: true };
+
       let classification;
       try {
         classification = await classifyWithAI({
@@ -88,7 +97,8 @@ async function handler(req, res) {
           apiKey: settings.ai_api_key,
           model,
           title,
-          description: String(item.description || "")
+          description: String(item.description || ""),
+          timeoutMs: Math.min(7000, remaining)
         });
       } catch (e) {
         return { ok: false, error: e.message };
@@ -124,7 +134,8 @@ async function handler(req, res) {
   );
 
   const failures = results.filter((r) => !r.ok).map((r) => r.error);
-  const rowsToInsert = results.filter((r) => r.ok).map((r) => r.row);
+  const skipped = results.filter((r) => r.skipped).length;
+  const rowsToInsert = results.filter((r) => r.ok && !r.skipped).map((r) => r.row);
   const relevantCount = results.filter((r) => r.ok && r.relevant).length;
 
   let saved = 0;
@@ -137,6 +148,7 @@ async function handler(req, res) {
   res.status(200).json({
     scanned: items.length,
     candidates: candidates.length,
+    examined: candidates.length - skipped,
     saved,
     irrelevant: rowsToInsert.length - relevantCount,
     ...(failures.length ? { note: `${failures.length} notizie non classificate. Primo errore: ${failures[0]}` } : {})
@@ -158,12 +170,12 @@ module.exports = async (req, res) => {
 // Prova con response_format json_object (più affidabile quando supportato);
 // se il provider lo rifiuta (non tutti lo accettano), ritenta in modo
 // semplice ed estrae il JSON dalla risposta con una regex.
-async function callChatCompletion(baseUrl, apiKey, model, prompt, useJsonMode) {
+async function callChatCompletion(baseUrl, apiKey, model, prompt, useJsonMode, timeoutMs = 7000) {
   const body = { model, messages: [{ role: "user", content: prompt }], temperature: 0 };
   if (useJsonMode) body.response_format = { type: "json_object" };
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 7000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   let res;
   try {
     res = await fetch(`${baseUrl}/chat/completions`, {
@@ -173,13 +185,13 @@ async function callChatCompletion(baseUrl, apiKey, model, prompt, useJsonMode) {
       signal: controller.signal
     });
   } catch (e) {
-    if (useJsonMode && e.name !== "AbortError") return callChatCompletion(baseUrl, apiKey, model, prompt, false);
+    if (useJsonMode && e.name !== "AbortError") return callChatCompletion(baseUrl, apiKey, model, prompt, false, timeoutMs);
     throw new Error(e.name === "AbortError" ? "Provider IA: timeout" : `Provider IA: ${e.message}`);
   } finally {
     clearTimeout(timeout);
   }
   if (!res.ok) {
-    if (useJsonMode && res.status < 500 && res.status !== 401 && res.status !== 429) return callChatCompletion(baseUrl, apiKey, model, prompt, false);
+    if (useJsonMode && res.status < 500 && res.status !== 401 && res.status !== 429) return callChatCompletion(baseUrl, apiKey, model, prompt, false, timeoutMs);
     let detail = "";
     try {
       detail = (await res.text()).replace(/\s+/g, " ").slice(0, 160);
@@ -189,7 +201,7 @@ async function callChatCompletion(baseUrl, apiKey, model, prompt, useJsonMode) {
   return res.json();
 }
 
-async function classifyWithAI({ baseUrl, apiKey, model, title, description }) {
+async function classifyWithAI({ baseUrl, apiKey, model, title, description, timeoutMs }) {
   const cleanDescription = description.replace(/<[^>]+>/g, "").slice(0, 500);
   const prompt = `Sei un filtro per un'app di esplorazione urbana (urbex). Data una notizia, dimmi se riguarda un luogo abbandonato, in via di dismissione, o oggetto di sgombero/chiusura definitiva — non semplici lavori, eventi o cronaca generica.
 Rispondi SOLO con JSON valido, nessun altro testo, in questo formato esatto:
@@ -198,7 +210,7 @@ Rispondi SOLO con JSON valido, nessun altro testo, in questo formato esatto:
 Titolo: ${title}
 Descrizione: ${cleanDescription}`;
 
-  const data = await callChatCompletion(baseUrl, apiKey, model, prompt, true);
+  const data = await callChatCompletion(baseUrl, apiKey, model, prompt, true, timeoutMs);
   const text = data.choices?.[0]?.message?.content || "{}";
   try {
     return JSON.parse(text);

@@ -124,6 +124,7 @@ async function refreshNewsFromServer() {
   let totalExamined = 0;
   let scanned = 0;
   let note = "";
+  let failedRounds = 0;
   try {
     for (let round = 1; round <= MAX_ROUNDS; round++) {
       status.textContent = `Cerco novità… (giro ${round}, esaminate ${totalExamined}, nuove ${totalSaved})`;
@@ -131,14 +132,23 @@ async function refreshNewsFromServer() {
       const token = data?.session?.access_token;
       if (!token) throw new Error("Sessione scaduta, ricarica la pagina.");
 
-      const res = await fetch("/api/news-search", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
-      const body = await safeParseResponse(res);
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      let body;
+      try {
+        const res = await fetch("/api/news-search", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+        body = await safeParseResponse(res);
+        if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      } catch (e) {
+        // un giro lento/in timeout non deve fermare tutto: i risultati già
+        // salvati restano, ritenta fino a 2 volte di fila
+        if (++failedRounds > 2) throw e;
+        continue;
+      }
+      failedRounds = 0;
 
       scanned = body.scanned;
       totalSaved += body.saved;
       totalIrrelevant += body.irrelevant || 0;
-      totalExamined += body.candidates;
+      totalExamined += body.examined ?? body.candidates;
       if (body.note) note = body.note;
       loadNewsItems().then(renderNewsList).catch(() => {});
 
