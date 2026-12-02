@@ -6,31 +6,49 @@
 let pendingNewsItemId = null;
 
 async function loadNewsItems() {
-  const { data, error } = await sb.from("news_items").select("*").order("created_at", { ascending: false }).limit(50);
+  const { data, error } = await sb.from("news_items").select("*").order("created_at", { ascending: false }).limit(200);
   if (error) throw error;
   return data || [];
 }
 
-function renderNewsList(items) {
-  const list = document.getElementById("newsList");
-  const pending = items.filter((n) => n.status === "new");
+let newsFilter = "new";
+let newsCache = [];
 
-  if (!pending.length) {
-    list.innerHTML = `<li class="empty-hint">Nessuna novità in sospeso. Premi "Cerca novità ora" per controllare.</li>`;
+const NEWS_EMPTY = {
+  new: 'Nessuna novità da vedere. Premi "Cerca novità ora" per controllare.',
+  seen: "Nessuna notizia segnata come vista.",
+  irrelevant: "Nessuna notizia scartata dall'IA."
+};
+
+function renderNewsList(items) {
+  if (items) newsCache = items;
+  items = newsCache;
+  const list = document.getElementById("newsList");
+
+  document.querySelectorAll("#newsFilters .chip-btn").forEach((b) => b.classList.toggle("on", b.dataset.filter === newsFilter));
+  document.querySelectorAll("#newsFilters .news-count").forEach((el) => {
+    const n = items.filter((x) => x.status === el.dataset.count).length;
+    el.textContent = n ? `(${n})` : "";
+  });
+
+  const shown = items.filter((n) => n.status === newsFilter);
+  if (!shown.length) {
+    list.innerHTML = `<li class="empty-hint">${NEWS_EMPTY[newsFilter]}</li>`;
     return;
   }
 
-  list.innerHTML = pending
+  list.innerHTML = shown
     .map(
       (n) => `<li class="news-card" data-id="${n.id}">
         <div class="news-card-top">
           <strong>${escapeHTML(n.suggested_name || n.title)}</strong>
           <span class="news-date">${n.published_at ? timeAgo(new Date(n.published_at).getTime()) : ""}</span>
         </div>
-        <p class="place-notes">${escapeHTML(n.summary || "")}</p>
-        ${n.source_url ? `<a class="news-source" href="${n.source_url}" target="_blank" rel="noopener">${escapeHTML(n.source_name || "Fonte")}</a>` : ""}
+        ${n.summary ? `<p class="place-notes">${escapeHTML(n.summary)}</p>` : n.suggested_name ? `<p class="place-notes">${escapeHTML(n.title)}</p>` : ""}
+        ${n.source_url ? `<a class="news-source" href="${escapeHTML(n.source_url)}" target="_blank" rel="noopener">${escapeHTML(n.source_name || "Fonte")}</a>` : ""}
         <div class="news-card-actions">
           <button class="chip-btn news-dismiss" data-id="${n.id}">Ignora</button>
+          ${n.status === "new" ? `<button class="chip-btn news-seen" data-id="${n.id}">✓ Vista</button>` : ""}
           <button class="btn-primary news-add" data-id="${n.id}">Aggiungi alla mappa</button>
         </div>
       </li>`
@@ -38,7 +56,19 @@ function renderNewsList(items) {
     .join("");
 
   list.querySelectorAll(".news-dismiss").forEach((btn) => btn.addEventListener("click", () => dismissNewsItem(btn.dataset.id)));
+  list.querySelectorAll(".news-seen").forEach((btn) => btn.addEventListener("click", () => acknowledgeNewsItem(btn.dataset.id)));
   list.querySelectorAll(".news-add").forEach((btn) => btn.addEventListener("click", () => addNewsItemToMap(btn.dataset.id, items)));
+}
+
+function setNewsFilter(f) {
+  newsFilter = f;
+  renderNewsList();
+}
+
+async function acknowledgeNewsItem(id) {
+  const { error } = await sb.from("news_items").update({ status: "seen" }).eq("id", id);
+  if (error) return toast(`Errore: ${error.message}`);
+  loadNewsItems().then(renderNewsList).catch(() => {});
 }
 
 async function dismissNewsItem(id) {
@@ -95,7 +125,7 @@ async function refreshNewsFromServer() {
     const body = await safeParseResponse(res);
     if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
 
-    status.textContent = `Trovate ${body.saved} novità nuove su ${body.scanned} notizie esaminate.${body.note ? " " + body.note : ""}`;
+    status.textContent = `Trovate ${body.saved} novità nuove su ${body.scanned} notizie (${body.candidates} esaminate, ${body.irrelevant || 0} scartate dall'IA).${body.note ? " " + body.note : ""}`;
     loadNewsItems().then(renderNewsList).catch(() => {});
   } catch (e) {
     status.textContent = `Errore: ${e.message}`;

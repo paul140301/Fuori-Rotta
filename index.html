@@ -138,6 +138,11 @@
     <p class="hint news-disclaimer">
       Notizie locali filtrate da un modello IA (a tua scelta, configurato in Impostazioni) — non sempre precise: ogni luogo va confermato a mano, coordinate comprese, prima di finire nello schedario.
     </p>
+    <div class="news-filters" id="newsFilters">
+      <button class="chip-btn on" data-filter="new">Nuove <span class="news-count" data-count="new"></span></button>
+      <button class="chip-btn" data-filter="seen">Viste <span class="news-count" data-count="seen"></span></button>
+      <button class="chip-btn" data-filter="irrelevant">Scartate dall'IA <span class="news-count" data-count="irrelevant"></span></button>
+    </div>
     <ul id="newsList" class="news-list"></ul>
   </section>
 

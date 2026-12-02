@@ -93,7 +93,15 @@ async function handler(req, res) {
       } catch (e) {
         return { ok: false, error: e.message };
       }
-      if (!classification?.relevant) return { ok: true, relevant: false };
+      if (!classification?.relevant) {
+        // Salvata comunque (status "irrelevant"): così non viene riclassificata
+        // a ogni ricerca e l'utente può comunque rivederla nella lista.
+        return {
+          ok: true,
+          relevant: false,
+          row: { user_id: userId, title, summary: "", source_url: link, source_name: sourceName, published_at: pubDate, status: "irrelevant" }
+        };
+      }
 
       const category = CATEGORY_IDS.includes(classification.category) ? classification.category : null;
       return {
@@ -116,19 +124,21 @@ async function handler(req, res) {
   );
 
   const failures = results.filter((r) => !r.ok).map((r) => r.error);
-  const rowsToInsert = results.filter((r) => r.ok && r.relevant).map((r) => r.row);
+  const rowsToInsert = results.filter((r) => r.ok).map((r) => r.row);
+  const relevantCount = results.filter((r) => r.ok && r.relevant).length;
 
   let saved = 0;
   if (rowsToInsert.length) {
     const { data: inserted, error } = await supabase.from("news_items").insert(rowsToInsert).select("id");
     if (error) return res.status(500).json({ error: error.message });
-    saved = inserted.length;
+    saved = relevantCount;
   }
 
   res.status(200).json({
     scanned: items.length,
     candidates: candidates.length,
     saved,
+    irrelevant: rowsToInsert.length - relevantCount,
     ...(failures.length ? { note: `${failures.length} notizie non classificate. Primo errore: ${failures[0]}` } : {})
   });
 }

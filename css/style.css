@@ -366,6 +366,8 @@ select:focus, input:focus, textarea:focus { outline: 2px solid var(--rust); outl
   text-decoration: none; margin-top: 2px;
 }
 .news-source:hover { text-decoration: underline; }
+.news-filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.news-count { opacity: .7; font-family: var(--font-mono); font-size: 11px; }
 .news-card-actions { display: flex; gap: 8px; margin-top: 8px; }
 .news-card-actions .btn-primary { flex: 1; padding: 10px 14px; font-size: 13px; }
 

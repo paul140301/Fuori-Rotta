@@ -829,6 +829,7 @@ async function init() {
   document.getElementById("btnAddCategory").addEventListener("click", handleAddCategory);
   document.getElementById("btnSaveAISettings").addEventListener("click", saveAISettingsFromForm);
   document.getElementById("btnNewsRefresh").addEventListener("click", refreshNewsFromServer);
+  document.querySelectorAll("#newsFilters .chip-btn").forEach((b) => b.addEventListener("click", () => setNewsFilter(b.dataset.filter)));
 
   // ---------- Accesso + caricamento dati da Supabase ----------
   initAuthForm();
