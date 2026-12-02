@@ -115,20 +115,39 @@ async function refreshNewsFromServer() {
   const status = document.getElementById("newsStatus");
   const btn = document.getElementById("btnNewsRefresh");
   btn.disabled = true;
-  status.textContent = "Cerco novità…";
+
+  // Ogni chiamata esamina poche notizie (limite di tempo di Vercel): le
+  // ripetiamo finché non ce ne sono più da esaminare.
+  const MAX_ROUNDS = 20;
+  let totalSaved = 0;
+  let totalIrrelevant = 0;
+  let totalExamined = 0;
+  let scanned = 0;
+  let note = "";
   try {
-    const { data } = await sb.auth.getSession();
-    const token = data?.session?.access_token;
-    if (!token) throw new Error("Sessione scaduta, ricarica la pagina.");
+    for (let round = 1; round <= MAX_ROUNDS; round++) {
+      status.textContent = `Cerco novità… (giro ${round}, esaminate ${totalExamined}, nuove ${totalSaved})`;
+      const { data } = await sb.auth.getSession();
+      const token = data?.session?.access_token;
+      if (!token) throw new Error("Sessione scaduta, ricarica la pagina.");
 
-    const res = await fetch("/api/news-search", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
-    const body = await safeParseResponse(res);
-    if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      const res = await fetch("/api/news-search", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+      const body = await safeParseResponse(res);
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
 
-    status.textContent = `Trovate ${body.saved} novità nuove su ${body.scanned} notizie (${body.candidates} esaminate, ${body.irrelevant || 0} scartate dall'IA).${body.note ? " " + body.note : ""}`;
-    loadNewsItems().then(renderNewsList).catch(() => {});
+      scanned = body.scanned;
+      totalSaved += body.saved;
+      totalIrrelevant += body.irrelevant || 0;
+      totalExamined += body.candidates;
+      if (body.note) note = body.note;
+      loadNewsItems().then(renderNewsList).catch(() => {});
+
+      // niente da esaminare, oppure nessuna notizia salvata (errori del provider): fermati
+      if (body.candidates === 0 || body.saved + (body.irrelevant || 0) === 0) break;
+    }
+    status.textContent = `Esaminate ${totalExamined} notizie su ${scanned}: ${totalSaved} nuove, ${totalIrrelevant} scartate dall'IA.${note ? " " + note : ""}`;
   } catch (e) {
-    status.textContent = `Errore: ${e.message}`;
+    status.textContent = `Errore: ${e.message}${totalExamined ? ` (prima dell'errore: ${totalExamined} esaminate, ${totalSaved} nuove)` : ""}`;
   } finally {
     btn.disabled = false;
   }
