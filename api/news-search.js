@@ -173,6 +173,10 @@ module.exports = async (req, res) => {
 async function callChatCompletion(baseUrl, apiKey, model, prompt, useJsonMode, timeoutMs = 7000) {
   const body = { model, messages: [{ role: "user", content: prompt }], temperature: 0 };
   if (useJsonMode) body.response_format = { type: "json_object" };
+  // I modelli Gemini ragionano a lungo di default (decine di secondi): per una
+  // classificazione semplice basta il livello minimo ("low" è valido per tutte
+  // le generazioni; su Gemini 3+ il ragionamento non si può spegnere del tutto).
+  if (/generativelanguage\.googleapis\.com/.test(baseUrl)) body.reasoning_effort = "low";
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
