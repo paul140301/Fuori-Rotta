@@ -1,5 +1,5 @@
-const SHELL_CACHE = "fr-shell-v6";
-const RUNTIME_CACHE = "fr-runtime-v6";
+const SHELL_CACHE = "fr-shell-v7";
+const RUNTIME_CACHE = "fr-runtime-v7";
 
 const SHELL_FILES = [
   "./",
@@ -84,6 +84,11 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   const url = new URL(req.url);
+
+  // Le API e qualunque richiesta non-GET vanno dritte in rete: cache.put()
+  // rifiuta i POST, e il fallback sulla index.html trasformava una risposta
+  // 200 di /api/news-search in una pagina HTML.
+  if (req.method !== "GET" || (url.origin === self.location.origin && url.pathname.startsWith("/api/"))) return;
 
   const isTile = /tile\.openstreetmap\.org|basemaps\.cartocdn\.com/.test(url.hostname);
   const isFont = /fonts\.googleapis\.com|fonts\.gstatic\.com/.test(url.hostname);
