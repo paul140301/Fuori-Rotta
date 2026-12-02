@@ -75,9 +75,11 @@ async function handler(req, res) {
   const results = await Promise.all(
     candidates.map(async (item) => {
       const title = String(item.title || "").trim();
-      const link = item.link;
-      const sourceName = (item.source && (item.source["#text"] || item.source)) || null;
-      const pubDate = item.pubDate ? new Date(item.pubDate).toISOString() : null;
+      const link = String(item.link);
+      const rawSource = item.source && typeof item.source === "object" ? item.source["#text"] : item.source;
+      const sourceName = rawSource ? String(rawSource) : null;
+      const parsedDate = item.pubDate ? new Date(String(item.pubDate)) : null;
+      const pubDate = parsedDate && !isNaN(parsedDate) ? parsedDate.toISOString() : null;
 
       let classification;
       try {
