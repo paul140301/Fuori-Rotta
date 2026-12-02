@@ -19,7 +19,7 @@ const CATEGORY_IDS = [
   "rural", "infrastructure", "underground", "leisure", "other"
 ];
 
-module.exports = async (req, res) => {
+async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).json({ error: "Metodo non consentito" });
 
   const supabase = supabaseForRequest(req);
@@ -49,7 +49,11 @@ module.exports = async (req, res) => {
 
   let items;
   try {
-    const rssRes = await fetch(rssUrl, { headers: { "User-Agent": "Mozilla/5.0 (compatible; FuoriRottaBot/1.0)" } });
+    const rssRes = await fetch(rssUrl, {
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; FuoriRottaBot/1.0)" },
+      signal: AbortSignal.timeout(6000)
+    });
+    if (!rssRes.ok) throw new Error(`HTTP ${rssRes.status}`);
     const xml = await rssRes.text();
     const parsed = new XMLParser().parse(xml);
     items = parsed?.rss?.channel?.item || [];
@@ -125,6 +129,18 @@ module.exports = async (req, res) => {
     saved,
     ...(failures.length ? { note: `${failures.length} notizie non classificate (errore del provider IA)` } : {})
   });
+}
+
+// Qualunque eccezione non gestita (env mancanti, errori Supabase, ecc.) deve
+// diventare una risposta JSON: altrimenti Vercel risponde con una pagina di
+// testo e il frontend mostra solo "risposta inattesa".
+module.exports = async (req, res) => {
+  try {
+    await handler(req, res);
+  } catch (e) {
+    console.error("news-search", e);
+    if (!res.headersSent) res.status(500).json({ error: `Errore interno: ${e.message}` });
+  }
 };
 
 // Prova con response_format json_object (più affidabile quando supportato);
@@ -135,7 +151,7 @@ async function callChatCompletion(baseUrl, apiKey, model, prompt, useJsonMode) {
   if (useJsonMode) body.response_format = { type: "json_object" };
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
+  const timeout = setTimeout(() => controller.abort(), 7000);
   let res;
   try {
     res = await fetch(`${baseUrl}/chat/completions`, {
@@ -145,13 +161,13 @@ async function callChatCompletion(baseUrl, apiKey, model, prompt, useJsonMode) {
       signal: controller.signal
     });
   } catch (e) {
-    if (useJsonMode) return callChatCompletion(baseUrl, apiKey, model, prompt, false);
+    if (useJsonMode && e.name !== "AbortError") return callChatCompletion(baseUrl, apiKey, model, prompt, false);
     throw new Error(e.name === "AbortError" ? "Provider IA: timeout" : `Provider IA: ${e.message}`);
   } finally {
     clearTimeout(timeout);
   }
   if (!res.ok) {
-    if (useJsonMode) return callChatCompletion(baseUrl, apiKey, model, prompt, false);
+    if (useJsonMode && res.status < 500 && res.status !== 401 && res.status !== 429) return callChatCompletion(baseUrl, apiKey, model, prompt, false);
     throw new Error(`Provider IA: HTTP ${res.status}`);
   }
   return res.json();

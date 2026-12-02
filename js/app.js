@@ -74,7 +74,7 @@ function switchView(viewId) {
       .then(renderNewsList)
       .catch((e) => {
         console.error(e);
-        toast("Errore nel caricare le news.");
+        toast(`Errore nel caricare le news: ${e.message || e}`);
       });
   }
 }
