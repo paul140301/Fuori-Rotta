@@ -129,7 +129,7 @@ async function handler(req, res) {
     scanned: items.length,
     candidates: candidates.length,
     saved,
-    ...(failures.length ? { note: `${failures.length} notizie non classificate (errore del provider IA)` } : {})
+    ...(failures.length ? { note: `${failures.length} notizie non classificate. Primo errore: ${failures[0]}` } : {})
   });
 }
 
@@ -170,7 +170,11 @@ async function callChatCompletion(baseUrl, apiKey, model, prompt, useJsonMode) {
   }
   if (!res.ok) {
     if (useJsonMode && res.status < 500 && res.status !== 401 && res.status !== 429) return callChatCompletion(baseUrl, apiKey, model, prompt, false);
-    throw new Error(`Provider IA: HTTP ${res.status}`);
+    let detail = "";
+    try {
+      detail = (await res.text()).replace(/\s+/g, " ").slice(0, 160);
+    } catch (e) {}
+    throw new Error(`Provider IA: HTTP ${res.status}${detail ? ` — ${detail}` : ""}`);
   }
   return res.json();
 }
